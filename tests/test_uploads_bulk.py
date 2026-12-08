@@ -139,6 +139,21 @@ def test_bulk_import_happy_path(client, db, cc_account, fake_llm):
     assert prog["per_file"][0]["llm_degraded"] is False
 
 
+def test_bulk_and_document_timestamps_are_utc_z(client, db, cc_account, fake_llm):
+    """Raw-dict upload responses must emit `Z`-suffixed UTC, like `UTCDateTime` fields."""
+    doc_uuid = _upload(client, cc_account.uuid).json()["document_uuid"]
+    batch_uuid = _start_batch(client, [doc_uuid]).json()["batch_uuid"]
+    batch = db.query(BulkImportBatchDB).filter(BulkImportBatchDB.uuid == UUID(batch_uuid)).first()
+    process_batch(db, batch.db_id)
+
+    listed = client.get("/uploads/bulk?limit=1").json()["batches"][0]
+    prog = client.get(f"/uploads/bulk/{batch_uuid}").json()
+    doc = client.get(f"/uploads/documents/{doc_uuid}").json()
+    for ts in (listed["created_at"], listed["completed_at"],
+               prog["created_at"], prog["completed_at"], doc["created_at"]):
+        assert isinstance(ts, str) and ts.endswith("Z"), ts
+
+
 def test_bulk_import_unknown_document_404(client, cc_account):
     resp = _start_batch(client, [uuid4()])
     assert resp.status_code == 404

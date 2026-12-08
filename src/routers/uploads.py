@@ -204,6 +204,11 @@ def start_bulk_import(
     return {"batch_uuid": str(batch.uuid), "total_files": batch.total_files}
 
 
+def _utc(dt: Optional[datetime]) -> Optional[str]:
+    """ISO-8601 UTC (`Z`) for raw-dict responses, which bypass the `UTCDateTime` serializer."""
+    return to_utc_iso(dt) if dt else None
+
+
 def _batch_progress(db: Session, batch: BulkImportBatchDB) -> Dict:
     children = (
         db.query(UploadJobDB)
@@ -240,8 +245,8 @@ def _batch_progress(db: Session, batch: BulkImportBatchDB) -> Dict:
         # (#78); the offending files carry their own delta/detail in per_file.
         "reconciliation_warning": any(j.reconciliation_warning for j in children),
         "per_file": per_file,
-        "created_at": batch.created_at,
-        "completed_at": batch.completed_at,
+        "created_at": _utc(batch.created_at),
+        "completed_at": _utc(batch.completed_at),
     }
 
 
@@ -261,8 +266,8 @@ def list_bulk_imports(
     return {
         "batches": [{
             "batch_uuid": str(b.uuid), "status": b.status, "total": b.total_files,
-            "processed": b.processed_files, "created_at": b.created_at,
-            "completed_at": b.completed_at,
+            "processed": b.processed_files, "created_at": _utc(b.created_at),
+            "completed_at": _utc(b.completed_at),
         } for b in batches],
         "skip": skip, "limit": limit,
     }
@@ -327,7 +332,7 @@ def _document_summary(job: UploadJobDB) -> Dict:
         "investment_transactions_skipped": job.investment_transactions_skipped,
         "file_size": job.file_size,
         "content_type": job.content_type,
-        "created_at": job.created_at,
+        "created_at": _utc(job.created_at),
     }
 
 
@@ -493,9 +498,9 @@ def get_upload_job_status(
         "llm_degraded": job.llm_degraded,
         **_reconciliation_fields(job.reconciliation_warning, job.reconciliation_delta, job.reconciliation_detail),
         "error_message": job.error_message,
-        "created_at": job.created_at,
-        "started_at": job.started_at,
-        "completed_at": job.completed_at
+        "created_at": _utc(job.created_at),
+        "started_at": _utc(job.started_at),
+        "completed_at": _utc(job.completed_at)
     }
 
 
@@ -554,7 +559,7 @@ def get_skipped_transactions(
             },
             "existing_transaction": existing_txn,
             "reason": "duplicate",
-            "created_at": s.created_at
+            "created_at": _utc(s.created_at)
         })
 
     return {
