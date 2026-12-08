@@ -685,7 +685,14 @@ def _apply_transaction_updates(db: Session, db_transaction: TransactionDB,
 
     for field, value in update_data.items():
         if field == 'transaction_type' and value:
-            setattr(db_transaction, field, TransactionType(value.value))
+            new_type = TransactionType(value.value)
+            if db_transaction.account_id is not None:
+                # transaction_hash includes the type: keep them in lockstep so a
+                # re-import of the same statement still dedups (raises ValueError
+                # on a hash collision, which callers map to 400).
+                update_transaction_type_with_hash(db, db_transaction, new_type)
+            else:
+                db_transaction.transaction_type = new_type
         else:
             setattr(db_transaction, field, value)
     

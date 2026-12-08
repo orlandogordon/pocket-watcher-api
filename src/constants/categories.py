@@ -83,6 +83,8 @@ PREDEFINED_CATEGORIES: list[tuple[str, UUID, list[tuple[str, UUID]]]] = [
         ("Other Income", UUID("df973fc4-a395-467a-8d56-70e53132016b")),
         # Bidirectional: captures both refunds (inflow) and tax payments (outflow).
         ("Taxes", UUID("cf6fb4fe-cb19-4ca0-8cff-a7de70b1645f")),
+        # Money paid back by other people (Venmo/Zelle/cash-outs).
+        ("Reimbursement", UUID("00f708b7-737c-41e0-9fcd-3e45f7906cd7")),
     ]),
     ("Housing", UUID("f8ee90f0-2d76-4547-b9b4-71fbb2c506d6"), [
         ("Rent", UUID("74cdfe01-d452-4d9f-b619-7290b106b0e8")),
@@ -115,6 +117,7 @@ PREDEFINED_CATEGORIES: list[tuple[str, UUID, list[tuple[str, UUID]]]] = [
         ("Events", UUID("f938e357-29e6-4f16-9ac7-d139df4ee68b")),
         ("Hobbies", UUID("1831cdfa-bc8a-45e7-a552-404ee54b3464")),
         ("Bars & Clubs", UUID("65d418af-2b29-44a3-af3c-2093655e14c2")),
+        ("Gambling", UUID("7ce74dfb-7206-49ec-bcf0-f89c930086d9")),
     ]),
     ("Debt Payment", UUID("54812989-bc35-4acb-aa11-a93aaa7b6b65"), [
         ("Credit Card", UUID("b9328f2f-88f5-4128-90af-87130c967280")),
@@ -133,6 +136,7 @@ PREDEFINED_CATEGORIES: list[tuple[str, UUID, list[tuple[str, UUID]]]] = [
         ("Bank Fee", UUID("d7a3041e-5253-492c-82ca-ca24fb25df26")),
         ("Education", UUID("50da18e7-39e2-4b87-83ca-09a6d7f338f3")),
         ("Gifts & Charity", UUID("63e4c43b-a02e-4ac4-b820-46425a20d954")),
+        ("Cash Withdrawal", UUID("4d1e1651-ee5c-4776-b2ba-d016f122483d")),
     ]),
     ("Health", UUID("829218b9-9519-4ddf-991a-a7e88d22f4d0"), [
         ("Doctor Visits", UUID("7952306d-12ee-4f56-88f4-56988ea8ada6")),

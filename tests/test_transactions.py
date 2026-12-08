@@ -694,3 +694,21 @@ def test_guard_bulk_upload_rejects_investment_target(client, db, test_user):
     _, invest = _guard_accounts(db, test_user)
     body = {"account_uuid": str(invest.uuid), "transactions": [_payload(invest.uuid)], "source_type": "CSV"}
     assert client.post("/transactions/bulk-upload/", json=body).status_code == 400
+
+
+def test_bulk_patch_type_change_recomputes_hash(client, db, test_user):
+    from src.crud.crud_transaction import generate_transaction_hash
+    acct = make_account(db, test_user)
+    txn = make_transaction(db, test_user, acct, transaction_type=TransactionType.PURCHASE)
+    resp = client.patch(
+        "/transactions/bulk",
+        json={"uuids": [str(txn.uuid)], "patch": {"transaction_type": "TRANSFER_OUT"}},
+    )
+    assert resp.status_code == 200
+    db.expire_all()
+    db.refresh(txn)
+    assert txn.transaction_type == TransactionType.TRANSFER_OUT
+    assert txn.transaction_hash == generate_transaction_hash(
+        user_id=txn.user_id, account_id=txn.account_id, transaction_date=txn.transaction_date,
+        transaction_type_value="TRANSFER_OUT", amount=txn.amount, description=txn.description,
+    )
