@@ -105,3 +105,34 @@ def test_real_pdfs_account_last4(institution):
     ]
     if last4s:
         assert all(s.isdigit() and len(s) == 4 for s in last4s)
+
+
+# --- Targeted regressions on specific local statements (skipped if absent) ---
+
+def _local_pdf(institution: str, name: str) -> Path:
+    path = _LOCAL / institution / name
+    if not path.exists():
+        pytest.skip(f"local fixture {institution}/{name} not present")
+    return path
+
+
+def test_schwab_stock_split_row_is_parsed():
+    # Nov-2026 Roth: "11/05 Other Activity | Stock Split | SOXX | 10.0000" (3:1 on 5 shares)
+    # had no amount and was dropped as OTHER.
+    pdf = _local_pdf("schwab", "Brokerage Statement_2026-11-30_634.pdf")
+    txns = schwab.parse(pdf, is_csv=False).investment_transactions
+    splits = [t for t in txns if t.transaction_type == "SPLIT"]
+    assert len(splits) == 1
+    assert (splits[0].symbol, splits[0].quantity, splits[0].total_amount) == ("SOXX", Decimal("10"), Decimal("0"))
+    assert splits[0].transaction_date == date(2026, 11, 5)
+    assert len(txns) == 3  # split + 2 cash dividends
+
+
+def test_ameriprise_quarterly_maintenance_fee_is_parsed():
+    # Oct-2026: "10/19/2026 CHARGE QTRLY MAINT FEE -$25.00" was OTHER and dropped.
+    pdf = _local_pdf("ameriprise", "Statement Dated 10_30_2026.pdf")
+    txns = ameriprise.parse(pdf, is_csv=False).investment_transactions
+    fees = [t for t in txns if t.transaction_type == "FEE"]
+    assert [(f.transaction_date, f.total_amount) for f in fees] == [(date(2026, 10, 19), Decimal("-25.00"))]
+    assert not [t for t in txns if t.transaction_type == "OTHER"]
+    assert len(txns) == 6

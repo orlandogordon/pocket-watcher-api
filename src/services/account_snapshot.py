@@ -214,6 +214,21 @@ def trigger_backfill_if_needed(
         logger.error(f"Failed to submit backfill job: {e}")
 
 
+def _match_split_ratio(description: str) -> Optional[Decimal]:
+    """The "X:Y" / "X for Y" ratio written in a description, or None."""
+    import re
+
+    for pattern, flags in ((r'(\d+\.?\d*)\s*:\s*(\d+\.?\d*)', 0),
+                           (r'(\d+\.?\d*)\s+for\s+(\d+\.?\d*)', re.IGNORECASE)):
+        match = re.search(pattern, description or '', flags)
+        if match:
+            numerator = Decimal(match.group(1))
+            denominator = Decimal(match.group(2))
+            if denominator != 0:
+                return numerator / denominator
+    return None
+
+
 def parse_split_ratio(description: str) -> Decimal:
     """
     Parse stock split ratio from description string.
@@ -226,26 +241,32 @@ def parse_split_ratio(description: str) -> Decimal:
     Returns:
         Split multiplier (e.g., 2.0 for 2:1 split)
     """
-    import re
-
-    # Try to match "X:Y" pattern
-    match = re.search(r'(\d+\.?\d*)\s*:\s*(\d+\.?\d*)', description)
-    if match:
-        numerator = Decimal(match.group(1))
-        denominator = Decimal(match.group(2))
-        if denominator != 0:
-            return numerator / denominator
-
-    # Try to match "X for Y" pattern
-    match = re.search(r'(\d+\.?\d*)\s+for\s+(\d+\.?\d*)', description, re.IGNORECASE)
-    if match:
-        numerator = Decimal(match.group(1))
-        denominator = Decimal(match.group(2))
-        if denominator != 0:
-            return numerator / denominator
+    ratio = _match_split_ratio(description)
+    if ratio is not None:
+        return ratio
 
     # Default: 1.0 (no split)
     logger.warning(f"Could not parse split ratio from: {description}")
+    return Decimal('1.0')
+
+
+def split_multiplier(description: Optional[str], shares_added: Optional[Decimal],
+                     held_quantity: Decimal) -> Decimal:
+    """Quantity multiplier for a SPLIT transaction.
+
+    A ratio written in the description ("3:1", "3 for 1") wins. Otherwise the
+    transaction's ``quantity`` is read as shares added by the split — how Schwab
+    reports one ("Stock Split SOXX 10.0000") — giving
+    ``(held + added) / held``. Falls back to 1 (no change) when neither is
+    usable, e.g. no position held to split.
+    """
+    ratio = _match_split_ratio(description or '')
+    if ratio is not None:
+        return ratio
+    if shares_added and held_quantity:
+        return (held_quantity + shares_added) / held_quantity
+    logger.warning(f"Could not determine split ratio (description={description!r}, "
+                   f"shares_added={shares_added}, held={held_quantity})")
     return Decimal('1.0')
 
 
@@ -414,10 +435,12 @@ def get_account_state_on_date(
 
         elif txn.transaction_type == InvestmentTransactionType.SPLIT:
             # Adjust quantity and cost basis
-            if symbol in holdings and txn.description:
-                ratio = parse_split_ratio(txn.description)  # e.g., "2:1" → 2.0
-                holdings[symbol]['quantity'] *= ratio
-                holdings[symbol]['average_cost_basis'] /= ratio
+            # (ratio from the description, else shares-added quantity — see split_multiplier)
+            if symbol in holdings:
+                ratio = split_multiplier(txn.description, txn.quantity, holdings[symbol]['quantity'])
+                if ratio != 0:
+                    holdings[symbol]['quantity'] *= ratio
+                    holdings[symbol]['average_cost_basis'] /= ratio
 
         elif txn.transaction_type == InvestmentTransactionType.EXPIRATION:
             # Option expired worthless — zero out the holding

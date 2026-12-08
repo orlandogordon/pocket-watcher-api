@@ -88,8 +88,10 @@ def _normalize_transaction_type(raw_type: str, description: str = "", amount: Op
     if 'INTEREST' in raw_type_upper:
         return 'INTEREST'
 
-    # FEE transactions
-    if any(word in raw_type_upper for word in ['FEE', 'BILL']):
+    # FEE transactions. "CHARGE" is the type on the quarterly maintenance fee
+    # ("10/19/2026 CHARGE QTRLY MAINT FEE -$25.00") that replaced the monthly
+    # asset-based bill.
+    if any(word in raw_type_upper for word in ['FEE', 'BILL', 'CHARGE']):
         return 'FEE'
 
     # Transfer direction comes from the signed amount (see docstring).
@@ -100,6 +102,11 @@ def _normalize_transaction_type(raw_type: str, description: str = "", amount: Op
         if 'WITHDRAWAL' in raw_type_upper or 'DISBURS' in raw_type_upper:
             return 'TRANSFER_OUT'
         return 'TRANSFER_IN'
+
+    # Unrecognized type whose description names a fee: still a fee. Checked last
+    # so a security/transfer row that merely mentions a fee keeps its own type.
+    if re.search(r'\bFEES?\b', (description or '').upper()):
+        return 'FEE'
 
     # Everything else
     return 'OTHER'

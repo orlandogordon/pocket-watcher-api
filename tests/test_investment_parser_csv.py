@@ -181,3 +181,64 @@ class TestAmeripriseCsv:
         assert _by_type(txns, "DIVIDEND")[0].total_amount == Decimal("45.20")
         assert _by_type(txns, "FEE")[0].total_amount == Decimal("-25.00")
         assert _by_type(txns, "TRANSFER_IN")[0].total_amount == Decimal("500.00")
+
+
+# ===== Previously-dropped rows: Schwab stock splits, Ameriprise maintenance fee =====
+
+class TestSchwabStockSplit:
+    def test_stock_split_becomes_share_delta_split(self):
+        txns = _parse_schwab_rows(
+            '"11/05/2026","Stock Split","SOXX","ISHARES SEMICONDUCTOR ETF","10","","",""',
+        )
+        assert len(txns) == 1
+        split = txns[0]
+        assert split.transaction_type == "SPLIT"
+        assert split.symbol == "SOXX"
+        assert split.api_symbol == "SOXX"
+        assert split.quantity == Decimal("10")  # shares added, not a ratio
+        assert split.total_amount == Decimal("0")  # no cash moves
+        assert split.transaction_date == date(2026, 11, 5)
+        assert "+10" in split.description
+
+    def test_reverse_split_keeps_negative_share_delta(self):
+        txns = _parse_schwab_rows(
+            '"11/05/2026","Reverse Split","XYZ","XYZ CORP","-8","","",""',
+        )
+        assert txns[0].transaction_type == "SPLIT"
+        assert txns[0].quantity == Decimal("-8")
+
+    def test_split_missing_share_count_fails_loud(self):
+        with pytest.raises(StatementParseError):
+            _parse_schwab_rows('"11/05/2026","Stock Split","SOXX","ISHARES SEMICONDUCTOR ETF","","","",""')
+
+    def test_split_does_not_disturb_neighbouring_rows(self):
+        txns = _parse_schwab_rows(
+            '"11/05/2026","Stock Split","SOXX","ISHARES SEMICONDUCTOR ETF","10","","",""',
+            '"11/27/2026","Cash Dividend","USFR","WISDOMTREE FLOATING RATE","","","","$24.55"',
+        )
+        assert [t.transaction_type for t in txns] == ["SPLIT", "DIVIDEND"]
+
+
+class TestAmeripriseFeeTypes:
+    def test_quarterly_maintenance_charge_is_fee(self):
+        # Real row: "10/19/2026 CHARGE QTRLY MAINT FEE -$25.00" — was OTHER and dropped.
+        txn_type, _, _, skip = ameriprise._classify_row(
+            "CHARGE", "QTRLY MAINT FEE", Decimal("-25.00"), None, None
+        )
+        assert (txn_type, skip) == ("FEE", False)
+
+    def test_unknown_type_with_fee_description_is_fee(self):
+        assert ameriprise._normalize_transaction_type("ADJUSTMENT", "ANNUAL ACCOUNT FEE", Decimal("-10")) == "FEE"
+
+    def test_fee_word_must_be_whole_word(self):
+        # "FEEDER" mentions no fee — stays OTHER.
+        assert ameriprise._normalize_transaction_type("ADJUSTMENT", "FEEDER FUND MERGER", None) == "OTHER"
+
+    def test_typed_rows_mentioning_fee_keep_their_type(self):
+        assert ameriprise._normalize_transaction_type("PURCHASE", "BUY FEE-FREE FUND", Decimal("-100")) == "BUY"
+        assert ameriprise._normalize_transaction_type("ACH DEPOSIT", "FEE REFUND", Decimal("25")) == "TRANSFER_IN"
+
+    def test_charge_credit_routes_to_transfer_in(self):
+        # A positive CHARGE is a rebate; FEE credits route through TRANSFER_IN (see _classify_row).
+        txn_type, _, _, _ = ameriprise._classify_row("CHARGE", "MAINT FEE REVERSAL", Decimal("25.00"), None, None)
+        assert txn_type == "TRANSFER_IN"

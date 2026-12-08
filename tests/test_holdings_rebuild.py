@@ -198,3 +198,52 @@ def test_null_quantity_sell_does_not_crash_account_state(db, user, account):
 def test_parse_split_ratio_handles_zero_denominator():
     # A malformed "X:0" split must fall back to the no-op ratio, not raise (#65).
     assert parse_split_ratio("2:0 Stock Split") == Decimal("1.0")
+
+
+# --- Share-delta splits (Schwab reports shares added, not a ratio) ----------
+
+def _soxx_buys_then_split(db, user, account, *, description, shares_added):
+    # 2 @ 215.865 + 3 @ 158.75 = 907.98 cost over 5 shares (the real Roth lots).
+    _buy(db, user, account, symbol="SOXX", quantity=Decimal("2"), price_per_share=Decimal("215.865"),
+         total_amount=Decimal("431.73"), transaction_date=date(2025, 1, 14))
+    _buy(db, user, account, symbol="SOXX", quantity=Decimal("3"), price_per_share=Decimal("158.75"),
+         total_amount=Decimal("476.25"), transaction_date=date(2025, 4, 7))
+    make_investment_txn(
+        db, user, account, transaction_type=InvestmentTransactionType.SPLIT,
+        symbol="SOXX", quantity=shares_added, price_per_share=None, total_amount=Decimal("0"),
+        description=description, transaction_date=date(2026, 11, 5),
+    )
+
+
+def test_share_delta_split_scales_holding(db, user, account):
+    # "Stock Split SOXX 10.0000" on 5 shares is a 3:1 — 15 shares, a third the cost each.
+    _soxx_buys_then_split(db, user, account, shares_added=Decimal("10"),
+                          description="STOCK SPLIT +10.0000 SHARES ISHARESSEMICONDUCTORETF")
+    soxx = _holdings_by_symbol(db, account)["SOXX"]
+    assert soxx.quantity == Decimal("15")
+    assert soxx.quantity * soxx.average_cost_basis == pytest.approx(Decimal("907.98"), abs=Decimal("0.01"))
+
+
+def test_share_delta_split_in_account_state_replay(db, user, account):
+    # The snapshot replay must agree with the holdings rebuild, and a split moves no cash.
+    _soxx_buys_then_split(db, user, account, shares_added=Decimal("10"),
+                          description="STOCK SPLIT +10.0000 SHARES ISHARESSEMICONDUCTORETF")
+    before = get_account_state_on_date(db, account.db_id, date(2026, 11, 4))
+    after = get_account_state_on_date(db, account.db_id, date(2026, 11, 6))
+    assert before["holdings"]["SOXX"]["quantity"] == Decimal("5")
+    assert after["holdings"]["SOXX"]["quantity"] == Decimal("15")
+    assert after["cash_balance"] == before["cash_balance"]
+
+
+def test_ratio_in_description_wins_over_quantity(db, user, account):
+    _soxx_buys_then_split(db, user, account, shares_added=Decimal("10"), description="2:1 Stock Split")
+    assert _holdings_by_symbol(db, account)["SOXX"].quantity == Decimal("10")
+
+
+def test_split_multiplier_edge_cases():
+    from src.services.account_snapshot import split_multiplier
+    assert split_multiplier("3 for 1 split", None, Decimal("5")) == Decimal("3")
+    assert split_multiplier("no ratio here", Decimal("10"), Decimal("5")) == Decimal("3")
+    assert split_multiplier("reverse", Decimal("-4"), Decimal("5")) == Decimal("0.2")  # 1:5 reverse
+    assert split_multiplier(None, Decimal("10"), Decimal("0")) == Decimal("1.0")  # nothing held
+    assert split_multiplier(None, None, Decimal("5")) == Decimal("1.0")

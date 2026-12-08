@@ -31,7 +31,7 @@ from src.models.investment import (
     InvestmentTransactionBulkCreate
 )
 from src.parser.models import ParsedInvestmentTransaction
-from src.services.account_snapshot import parse_split_ratio, _apply_position_trade
+from src.services.account_snapshot import split_multiplier, _apply_position_trade
 from src.services.price_fetcher import is_option_symbol, parse_option_symbol
 
 
@@ -223,7 +223,8 @@ def rebuild_holdings_from_transactions(db: Session, account_id: int) -> List[Inv
             if not key or key not in holdings_map:
                 continue
             holding = holdings_map[key]
-            ratio = parse_split_ratio(txn.description or '')
+            # Ratio from the description, else shares-added quantity (Schwab).
+            ratio = split_multiplier(txn.description, txn.quantity, holding.quantity)
             if ratio and ratio != Decimal('0'):
                 holding.quantity = holding.quantity * ratio
                 if holding.average_cost_basis and holding.average_cost_basis > 0:
@@ -499,8 +500,10 @@ def bulk_create_investment_transactions_from_parsed_data(
         Tuple of (created_transactions, skipped_duplicates, backfill_job_id or None)
         skipped_duplicates is a list of dicts containing:
             - parsed_transaction: ParsedInvestmentTransaction object
-            - existing_transaction: InvestmentTransactionDB object (the duplicate in DB)
+            - existing_transaction: InvestmentTransactionDB object (the duplicate in DB),
+              or None for a row skipped because its type is unsupported
             - transaction_hash: str
+            - reason: 'unsupported_type' (only on unsupported-type rows)
     """
     account = None
     if account_id:
@@ -548,11 +551,20 @@ def bulk_create_investment_transactions_from_parsed_data(
             # Graceful skip, not an error: types with no enum (e.g. TDA "OTHER"
             # courtesy adjustments) are intentionally unsupported. EXPIRATION is
             # now mapped (#66); a genuinely new type still surfaces as a WARNING.
+            # Still reported as skipped (existing_transaction=None,
+            # reason="unsupported_type") so the import summary shows the row
+            # was left out rather than reading "0 skipped".
             logger.warning(
                 f"Unmapped investment transaction type '{t_data.transaction_type}' — "
                 f"transaction skipped (date={t_data.transaction_date}, "
                 f"amount={t_data.total_amount}, desc={t_data.description})"
             )
+            skipped_duplicates.append({
+                'parsed_transaction': t_data,
+                'existing_transaction': None,
+                'transaction_hash': transaction_hash,
+                'reason': 'unsupported_type',
+            })
             continue
 
         # Guard: strip share-based fields from non-share transaction types

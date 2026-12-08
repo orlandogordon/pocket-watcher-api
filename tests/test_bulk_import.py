@@ -305,3 +305,54 @@ def test_within_statement_pair_reupload_is_net_zero(db, test_user):
     assert db.query(TransactionDB).filter(
         TransactionDB.account_id == account.db_id
     ).count() == 2
+
+
+def test_process_file_counts_unsupported_investment_rows_and_applies_split(db, test_user, fake_llm, monkeypatch):
+    """An unsupported investment row (OTHER) is reported as skipped instead of
+    vanishing from the summary, and a Schwab share-delta SPLIT flows through to
+    the rebuilt holding (5 SOXX + 10 split shares = 15)."""
+    from src.db.core import InvestmentHoldingDB, InvestmentTransactionDB
+    from src.parser.models import ParsedData, ParsedInvestmentTransaction
+
+    def _inv(**kw):
+        kw.setdefault("price_per_share", None)
+        kw.setdefault("quantity", None)
+        kw.setdefault("symbol", None)
+        kw.setdefault("api_symbol", kw.get("symbol"))
+        return ParsedInvestmentTransaction(**kw)
+
+    class _FakeBroker:
+        def parse(self, file_obj, is_csv=False):
+            return ParsedData(investment_transactions=[
+                _inv(transaction_date=date(2025, 1, 14), transaction_type="BUY", symbol="SOXX",
+                     quantity=Decimal("2"), price_per_share=Decimal("215.865"),
+                     total_amount=Decimal("-431.73"), description="BUY SOXX"),
+                _inv(transaction_date=date(2025, 4, 7), transaction_type="BUY", symbol="SOXX",
+                     quantity=Decimal("3"), price_per_share=Decimal("158.75"),
+                     total_amount=Decimal("-476.25"), description="BUY SOXX"),
+                _inv(transaction_date=date(2026, 11, 5), transaction_type="SPLIT", symbol="SOXX",
+                     quantity=Decimal("10"), total_amount=Decimal("0"),
+                     description="STOCK SPLIT +10.0000 SHARES ISHARESSEMICONDUCTORETF"),
+                _inv(transaction_date=date(2026, 11, 6), transaction_type="OTHER",
+                     total_amount=Decimal("-1.00"), description="MYSTERY ADJUSTMENT"),
+            ])
+
+    monkeypatch.setitem(bulk_import.PARSER_MAPPING, "fakebroker", _FakeBroker())
+    # Historical rows queue a snapshot backfill; don't spawn its real-DB thread.
+    monkeypatch.setattr(
+        "src.crud.crud_investment.get_job_runner",
+        lambda: type("_NoRunner", (), {"submit_job": lambda self, *a, **k: None})(),
+    )
+    account = make_account(db, test_user, account_name="Roth", account_type=AccountType.INVESTMENT,
+                           institution_name="Schwab")
+    result = bulk_import.process_file(
+        db, file_bytes=b"ignored", filename="stmt.pdf", institution="fakebroker",
+        account_id=account.db_id, user_id=test_user.db_id,
+    )
+
+    assert result.ok
+    assert result.investments_created == 3
+    assert result.investments_skipped == 1  # the OTHER row — no longer a silent drop
+    assert db.query(InvestmentTransactionDB).filter_by(account_id=account.db_id).count() == 3
+    soxx = db.query(InvestmentHoldingDB).filter_by(account_id=account.db_id, symbol="SOXX").one()
+    assert soxx.quantity == Decimal("15")

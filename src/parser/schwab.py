@@ -90,6 +90,49 @@ def _normalize_transaction_type(category: str, amount: Optional[Decimal] = None)
     # Corporate actions and other
     return "OTHER"
 
+def _is_stock_split(*labels: str) -> bool:
+    """True when a row's category/action labels mark a stock split.
+
+    PDF: category "Other Activity", action "Stock Split" (pdfplumber drops the
+    space: "StockSplit"). CSV: action "Stock Split".
+    """
+    return any('split' in (label or '').lower() for label in labels)
+
+
+def _build_split_transaction(
+    parsed_date: datetime.date,
+    symbol_raw: str,
+    description: str,
+    quantity_str: str,
+) -> Optional[ParsedInvestmentTransaction]:
+    """Build a SPLIT row from a Schwab stock-split line.
+
+    Schwab reports a split as the number of shares *added* ("Stock Split SOXX
+    10.0000" for a 3:1 split of 5 shares), with no ratio and no cash amount. The
+    split is carried as ``quantity`` = shares added (negative for a reverse
+    split); the replay engines turn that into a ratio from the position held at
+    the time (see ``split_multiplier``). Returns None when the ticker or share
+    count is missing.
+    """
+    ticker_match = re.match(r'^([A-Z]{1,5})\b', (symbol_raw or '').strip())
+    shares_added = clean_decimal(quantity_str)
+    if not ticker_match or not shares_added:
+        return None
+    symbol = ticker_match.group(1)
+    security_type = classify_security_type(symbol)
+    return ParsedInvestmentTransaction(
+        transaction_date=parsed_date,
+        transaction_type="SPLIT",
+        symbol=symbol,
+        api_symbol=_format_api_symbol(symbol, description, security_type),
+        description=f"STOCK SPLIT {shares_added:+} SHARES {description}".strip(),
+        quantity=shares_added,
+        price_per_share=None,
+        total_amount=Decimal('0'),
+        security_type=security_type,
+    )
+
+
 def _extract_symbol(symbol_cusip: str, category: str) -> Optional[str]:
     """
     Extract underlying ticker symbol from Symbol/CUSIP column for Schwab statements.
@@ -506,6 +549,19 @@ def parse_statement(file_source: Union[Path, IO[bytes]]) -> ParsedData:
                         continue
                     parsed_date = current_date
 
+                # Stock split: shares added, no cash amount — would otherwise
+                # fall through to OTHER and be dropped for having no amount.
+                if _is_stock_split(category, action):
+                    split_txn = _build_split_transaction(parsed_date, symbol_cusip, description, quantity_str)
+                    if split_txn is None:
+                        raise StatementParseError(
+                            f"Row {row_idx}: stock split missing ticker or share count "
+                            f"(symbol='{symbol_cusip}', quantity='{quantity_str}')"
+                        )
+                    investment_transactions.append(split_txn)
+                    logger.debug(f"Parsed: {parsed_date} | SPLIT | {split_txn.symbol} | +{split_txn.quantity} shares")
+                    continue
+
                 # Normalize transaction type (signed amount resolves interest
                 # charge vs income — see _normalize_transaction_type).
                 transaction_type = _normalize_transaction_type(category, clean_decimal(amount_str))
@@ -710,6 +766,16 @@ def parse_csv(file_source: Union[Path, IO[bytes]]) -> ParsedData:
                 parsed_date = datetime.strptime(date_str, "%m/%d/%Y").date()
             except ValueError:
                 logger.warning(f"Could not parse date: {date_str}")
+                continue
+
+            if _is_stock_split(action):
+                split_txn = _build_split_transaction(parsed_date, symbol_raw, description, quantity_str)
+                if split_txn is None:
+                    raise StatementParseError(
+                        f"Schwab CSV: stock split on {parsed_date} missing ticker or share count "
+                        f"(symbol='{symbol_raw}', quantity='{quantity_str}')"
+                    )
+                investment_transactions.append(split_txn)
                 continue
 
             # Normalize transaction type (signed amount resolves interest charge
