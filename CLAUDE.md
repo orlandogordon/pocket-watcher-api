@@ -4,6 +4,27 @@
 
 Pocket Watcher API is a personal finance management backend service built with FastAPI that provides comprehensive financial tracking capabilities. The application enables users to track transactions across multiple accounts, manage budgets, monitor investments, and create debt repayment strategies.
 
+## Project docs and todos
+
+Tasks, epics and design notes live outside this repo, in the project-docs Obsidian vault:
+`../project-docs/Pocket Watcher/` (a sibling of this repo). Read its `CLAUDE.md` first.
+"Backend todo #N" in code comments and commits is `PW-N` there; "frontend todo #N" is
+`PW-(100+N)`. To complete a ticket, set `status: done` in its frontmatter (don't move the file),
+note what shipped, and append to `BUILDLOG.md`.
+
+## Working conventions
+
+- **Commit messages:** no `Co-Authored-By` trailer or any other Claude/AI attribution, even
+  when default tooling suggests one.
+- **Main vs. branch:** a change expected to fit in one commit goes straight to `main`; a feature
+  expected to span several commits gets a branch and a PR.
+- **Don't push unless asked:** a push to `main` auto-deploys (CI tests, then self-hosted deploy).
+- **Inline comments are one line.** Longer explanation belongs in the file header or a docstring.
+- **Before committing:** run the test suite (see Testing) and keep it green.
+- **Local LLM:** the backend is llama.cpp (`llama-server`, `http://localhost:8080`, GGUF models,
+  GBNF/JSON-schema structured output), not Ollama.
+- **Public repo:** no real PII, statements, credentials or internal IPs in code, fixtures or docs.
+
 ## Architecture
 
 ### Core Technology Stack
